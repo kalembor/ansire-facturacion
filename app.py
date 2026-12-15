@@ -308,9 +308,18 @@ with tab3:
 
 # ================= TAB 4: CLIENTES =================
 with tab4:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT id, codigo, nombre, nif, direccion, telefono, email FROM clientes ORDER BY codigo ASC")
+    lista_cli = cur.fetchall()
+    cur.execute("SELECT COALESCE(MAX(id), 0) FROM clientes")
+    next_cli_num = cur.fetchone()[0] + 1
+    conn.close()
+
     with st.form("form_nuevo_cli", clear_on_submit=True):
         st.markdown("**Registrar Nuevo Cliente**")
-        cl_a, cl_b = st.columns(2)
+        cl_0, cl_a, cl_b = st.columns([1, 2, 1])
+        cli_cod = cl_0.text_input("Codigo Cliente *", value=f"CLI-{next_cli_num:03d}")
         cli_nom = cl_a.text_input("Nombre / Empresa *")
         cli_nif = cl_b.text_input("NIF / CIF")
         cli_dir = st.text_input("Direccion")
@@ -318,50 +327,56 @@ with tab4:
         cli_tel = cl_c.text_input("Telefono")
         cli_ema = cl_d.text_input("Email")
         if st.form_submit_button("Anadir Cliente"):
-            if cli_nom.strip():
+            if cli_nom.strip() and cli_cod.strip():
                 conn = get_conn()
                 cur = conn.cursor()
-                cur.execute("INSERT INTO clientes (nombre, nif, direccion, telefono, email) VALUES (%s, %s, %s, %s, %s) RETURNING id",
-                            (cli_nom.strip(), cli_nif.strip(), cli_dir.strip(), cli_tel.strip(), cli_ema.strip()))
-                lid = cur.fetchone()[0]
-                cod = f"CLI-{lid:03d}"
-                cur.execute("UPDATE clientes SET codigo=%s WHERE id=%s", (cod, lid))
-                conn.commit()
-                conn.close()
-                st.success(f"Cliente {cod} creado.")
-                st.rerun()
-
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT id, codigo, nombre, nif, direccion, telefono, email FROM clientes ORDER BY id DESC")
-    lista_cli = cur.fetchall()
-    conn.close()
+                try:
+                    cur.execute("INSERT INTO clientes (codigo, nombre, nif, direccion, telefono, email) VALUES (%s, %s, %s, %s, %s, %s)",
+                                (cli_cod.strip(), cli_nom.strip(), cli_nif.strip(), cli_dir.strip(), cli_tel.strip(), cli_ema.strip()))
+                    conn.commit()
+                    st.success(f"Cliente {cli_cod.strip()} creado.")
+                    st.rerun()
+                except Exception as e:
+                    conn.rollback()
+                    st.error(f"Ese codigo ya existe o hubo un error: {e}")
+                finally:
+                    conn.close()
 
     if lista_cli:
         st.dataframe([{"Codigo": x[1], "Nombre": x[2], "NIF": x[3], "Direccion": x[4], "Telefono": x[5], "Email": x[6]} for x in lista_cli], use_container_width=True, hide_index=True)
         cli_edit_map = {f"{x[1]} - {x[2]}": x for x in lista_cli}
-        sel_cli_e = st.selectbox("Seleccionar cliente para editar o borrar", list(cli_edit_map.keys()))
+        sel_cli_e = st.selectbox("Seleccionar cliente para editar o borrar", list(cli_edit_map.keys()), key="sel_cli_edit_box")
         c_row = cli_edit_map[sel_cli_e]
-        ea, eb = st.columns(2)
-        e_nom = ea.text_input("Nombre", value=c_row[2], key="ecn")
-        e_nif = eb.text_input("NIF", value=c_row[3] or "", key="ecnif")
-        e_dir = st.text_input("Direccion", value=c_row[4] or "", key="ecdir")
+        cid_e = c_row[0]
+
+        e0, ea, eb = st.columns([1, 2, 1])
+        e_cod = e0.text_input("Codigo Cliente", value=c_row[1] or "", key=f"eccod_{cid_e}")
+        e_nom = ea.text_input("Nombre", value=c_row[2] or "", key=f"ecn_{cid_e}")
+        e_nif = eb.text_input("NIF", value=c_row[3] or "", key=f"ecnif_{cid_e}")
+        e_dir = st.text_input("Direccion", value=c_row[4] or "", key=f"ecdir_{cid_e}")
         ec, ed = st.columns(2)
-        e_tel = ec.text_input("Telefono", value=c_row[5] or "", key="ectel")
-        e_ema = ed.text_input("Email", value=c_row[6] or "", key="ecema")
+        e_tel = ec.text_input("Telefono", value=c_row[5] or "", key=f"ectel_{cid_e}")
+        e_ema = ed.text_input("Email", value=c_row[6] or "", key=f"ecema_{cid_e}")
+
         b_cl1, b_cl2 = st.columns(2)
         if b_cl1.button("Guardar Cambios Cliente", use_container_width=True):
             conn = get_conn()
             cur = conn.cursor()
-            cur.execute("UPDATE clientes SET nombre=%s, nif=%s, direccion=%s, telefono=%s, email=%s WHERE id=%s",
-                        (e_nom.strip(), e_nif.strip(), e_dir.strip(), e_tel.strip(), e_ema.strip(), c_row[0]))
-            conn.commit()
-            conn.close()
-            st.rerun()
+            try:
+                cur.execute("UPDATE clientes SET codigo=%s, nombre=%s, nif=%s, direccion=%s, telefono=%s, email=%s WHERE id=%s",
+                            (e_cod.strip(), e_nom.strip(), e_nif.strip(), e_dir.strip(), e_tel.strip(), e_ema.strip(), cid_e))
+                conn.commit()
+                st.success("Cliente actualizado.")
+                st.rerun()
+            except Exception as e:
+                conn.rollback()
+                st.error(f"Error al actualizar (revisa que el codigo no este repetido): {e}")
+            finally:
+                conn.close()
         if b_cl2.button("Borrar Cliente", use_container_width=True):
             conn = get_conn()
             cur = conn.cursor()
-            cur.execute("DELETE FROM clientes WHERE id=%s", (c_row[0],))
+            cur.execute("DELETE FROM clientes WHERE id=%s", (cid_e,))
             conn.commit()
             conn.close()
             st.rerun()
@@ -390,3 +405,34 @@ with tab5:
             conn.commit()
             conn.close()
             st.success("Datos de empresa guardados.")
+
+    st.divider()
+    st.subheader("Zona de Reinicio (Limpiar pruebas)")
+    st.caption("Usa estas opciones si quieres borrar las pruebas y empezar la numeracion desde cero (conservando tus datos de empresa y tu catalogo).")
+    zr1, zr2 = st.columns(2)
+    with zr1:
+        confirm_docs = st.checkbox("Confirmar borrado de todos los documentos")
+        if st.button("Borrar TODOS los Documentos (Reiniciar facturas/presupuestos)", use_container_width=True):
+            if confirm_docs:
+                conn = get_conn()
+                cur = conn.cursor()
+                cur.execute("TRUNCATE TABLE lineas, documentos RESTART IDENTITY")
+                conn.commit()
+                conn.close()
+                st.success("Todos los documentos borrados y contadores a cero.")
+                st.rerun()
+            else:
+                st.warning("Marca primero la casilla de confirmacion.")
+    with zr2:
+        confirm_cli = st.checkbox("Confirmar borrado de todos los clientes")
+        if st.button("Borrar TODOS los Clientes (Reiniciar CLI-001)", use_container_width=True):
+            if confirm_cli:
+                conn = get_conn()
+                cur = conn.cursor()
+                cur.execute("TRUNCATE TABLE clientes RESTART IDENTITY")
+                conn.commit()
+                conn.close()
+                st.success("Todos los clientes borrados y contador reiniciado a CLI-001.")
+                st.rerun()
+            else:
+                st.warning("Marca primero la casilla de confirmacion.")
