@@ -1,12 +1,27 @@
 import streamlit as st
+import base64
+import os
 from datetime import datetime
 from db_cloud import get_conn, init_db
 from pdf_web import generar_pdf_bytes
 
 st.set_page_config(page_title="Facturacion ANSIRE", page_icon="logo.png", layout="wide")
 
+# Inyectar icono real para iPhone (Apple Touch Icon)
+if os.path.exists("logo.png"):
+    with open("logo.png", "rb") as f:
+        logo_b64 = base64.b64encode(f.read()).decode()
+    st.markdown(
+        f"""
+        <link rel="apple-touch-icon" href="data:image/png;base64,{logo_b64}">
+        <link rel="icon" type="image/png" href="data:image/png;base64,{logo_b64}">
+        """,
+        unsafe_allow_html=True,
+    )
+
 VIAS = ["Fontaneria", "Gas", "Electricidad", "Mantenimientos Generales"]
 
+# --- CONTROL DE ACCESO CON CONTRASENA ---
 if "autenticado" not in st.session_state:
     st.session_state.autenticado = False
 
@@ -23,14 +38,13 @@ if not st.session_state.autenticado:
                 st.error("Contrasena incorrecta.")
     st.stop()
 
+# Inicializar tablas en la nube una vez por sesion
 if "db_lista" not in st.session_state:
     init_db()
     st.session_state.db_lista = True
 
 if "lineas_web" not in st.session_state:
     st.session_state.lineas_web = []
-if "reset_cat" not in st.session_state:
-    st.session_state.reset_cat = 0
 
 st.title("Sistema de Facturacion - ANSIRE")
 
@@ -60,8 +74,7 @@ with tab1:
     cli_map = {f"{r[1]} - {r[2]} ({r[3]})": r for r in clientes}
 
     col_cli, col_iva = st.columns([3, 1])
-    opciones_cli = ["-- Selecciona un cliente --"] + list(cli_map.keys())
-    sel_cli = col_cli.selectbox("Cliente", opciones_cli, key=f"sel_cli_{st.session_state.reset_cat}")
+    sel_cli = col_cli.selectbox("Cliente", list(cli_map.keys()) if cli_map else ["Sin clientes"])
     iva_def = 0.0 if tipo in ("Recibo Parcial", "Recibo Total") else 21.0
     iva_pct = col_iva.number_input("IVA (%)", value=iva_def, step=1.0)
 
@@ -97,42 +110,35 @@ with tab1:
         cat_rows = cur.fetchall()
         conn.close()
         cat_map = {f"[{r[0]}] {r[1]} ({r[2]:.2f} EUR)": (r[1], r[2]) for r in cat_rows}
-        opciones_cat = ["-- Selecciona un concepto --"] + list(cat_map.keys())
-        sel_cat = st.selectbox("Concepto", opciones_cat, key=f"sel_cat_{via_sel}_{st.session_state.reset_cat}")
+        sel_cat = st.selectbox("Concepto", list(cat_map.keys()) if cat_map else ["Vacio"])
         cc1, cc2 = st.columns(2)
-        cant_cat = cc1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key=f"cant_cat_{st.session_state.reset_cat}")
-        prec_def = float(cat_map[sel_cat][1]) if sel_cat in cat_map else 0.0
-        prec_cat = cc2.number_input("Precio Ud (EUR)", value=prec_def, step=1.0, key=f"prec_{sel_cat}_{st.session_state.reset_cat}")
-        if st.button("+ Anadir del Catalogo", use_container_width=True):
-            if sel_cat in cat_map:
-                desc_c = cat_map[sel_cat][0]
-                imp_c = round(cant_cat * prec_cat, 2)
-                st.session_state.lineas_web.append((desc_c, cant_cat, prec_cat, imp_c))
-                st.session_state.reset_cat += 1
-                st.rerun()
-            else:
-                st.warning("Elige primero un concepto del desplegable.")
+        cant_cat = cc1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key="cant_cat")
+        prec_def = cat_map[sel_cat][1] if sel_cat in cat_map else 0.0
+        prec_cat = cc2.number_input("Precio Ud (EUR)", value=float(prec_def), step=1.0, key="prec_cat")
+        if st.button("+ Anadir del Catalogo", use_container_width=True) and sel_cat in cat_map:
+            desc_c = cat_map[sel_cat][0]
+            imp_c = round(cant_cat * prec_cat, 2)
+            st.session_state.lineas_web.append((desc_c, cant_cat, prec_cat, imp_c))
+            st.rerun()
 
     with modo_c2:
         st.markdown("**2. Concepto Libre**")
-        desc_lib = st.text_input("Descripcion libre", key=f"desc_lib_{st.session_state.reset_cat}")
+        desc_lib = st.text_input("Descripcion libre")
         cl1, cl2 = st.columns(2)
-        cant_lib = cl1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key=f"cant_lib_{st.session_state.reset_cat}")
-        prec_lib = cl2.number_input("Precio Ud (EUR)", value=0.0, step=1.0, key=f"prec_lib_{st.session_state.reset_cat}")
+        cant_lib = cl1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key="cant_lib")
+        prec_lib = cl2.number_input("Precio Ud (EUR)", value=0.0, step=1.0, key="prec_lib")
         if st.button("+ Anadir Concepto Libre", use_container_width=True) and desc_lib.strip():
             imp_l = round(cant_lib * prec_lib, 2)
             st.session_state.lineas_web.append((desc_lib.strip(), cant_lib, prec_lib, imp_l))
-            st.session_state.reset_cat += 1
             st.rerun()
 
     if st.session_state.lineas_web:
         st.table([{"Descripcion": x[0], "Cant": x[1], "Precio": f"{x[2]:.2f}", "Importe": f"{x[3]:.2f}"} for x in st.session_state.lineas_web])
         if st.button("Vaciar lineas"):
             st.session_state.lineas_web = []
-            st.session_state.reset_cat += 1
             st.rerun()
 
-    notas = st.text_input("Observaciones / Detalle", key=f"notas_{st.session_state.reset_cat}")
+    notas = st.text_input("Observaciones / Detalle")
     sub = round(sum(x[3] for x in st.session_state.lineas_web), 2)
     iva_imp = round(sub * (iva_pct / 100), 2)
     total = round(sub + iva_imp, 2)
@@ -153,7 +159,6 @@ with tab1:
                     cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
                 conn.commit()
                 st.session_state.lineas_web = []
-                st.session_state.reset_cat += 1
                 pdf_bytes, pdf_name = generar_pdf_bytes(new_id)
                 st.success(f"Documento {numero} guardado correctamente.")
                 st.download_button("DESCARGAR PDF AHORA", data=pdf_bytes, file_name=pdf_name, mime="application/pdf", use_container_width=True)
