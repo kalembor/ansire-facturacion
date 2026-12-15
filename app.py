@@ -7,7 +7,6 @@ st.set_page_config(page_title="Facturacion ANSIRE", page_icon="logo.png", layout
 
 VIAS = ["Fontaneria", "Gas", "Electricidad", "Mantenimientos Generales"]
 
-# --- CONTROL DE ACCESO CON CONTRASENA ---
 if "autenticado" not in st.session_state:
     st.session_state.autenticado = False
 
@@ -24,7 +23,6 @@ if not st.session_state.autenticado:
                 st.error("Contrasena incorrecta.")
     st.stop()
 
-# Inicializar tablas en la nube una vez por sesion
 if "db_lista" not in st.session_state:
     init_db()
     st.session_state.db_lista = True
@@ -60,7 +58,8 @@ with tab1:
     cli_map = {f"{r[1]} - {r[2]} ({r[3]})": r for r in clientes}
 
     col_cli, col_iva = st.columns([3, 1])
-    sel_cli = col_cli.selectbox("Cliente", list(cli_map.keys()) if cli_map else ["Sin clientes"])
+    opciones_cli = ["-- Selecciona un cliente --"] + list(cli_map.keys())
+    sel_cli = col_cli.selectbox("Cliente", opciones_cli)
     iva_def = 0.0 if tipo in ("Recibo Parcial", "Recibo Total") else 21.0
     iva_pct = col_iva.number_input("IVA (%)", value=iva_def, step=1.0)
 
@@ -96,16 +95,20 @@ with tab1:
         cat_rows = cur.fetchall()
         conn.close()
         cat_map = {f"[{r[0]}] {r[1]} ({r[2]:.2f} EUR)": (r[1], r[2]) for r in cat_rows}
-        sel_cat = st.selectbox("Concepto", list(cat_map.keys()) if cat_map else ["Vacio"])
+        opciones_cat = ["-- Selecciona un concepto --"] + list(cat_map.keys())
+        sel_cat = st.selectbox("Concepto", opciones_cat, key=f"sel_cat_{via_sel}")
         cc1, cc2 = st.columns(2)
         cant_cat = cc1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key="cant_cat")
-        prec_def = cat_map[sel_cat][1] if sel_cat in cat_map else 0.0
-        prec_cat = cc2.number_input("Precio Ud (EUR)", value=float(prec_def), step=1.0, key="prec_cat")
-        if st.button("+ Anadir del Catalogo", use_container_width=True) and sel_cat in cat_map:
-            desc_c = cat_map[sel_cat][0]
-            imp_c = round(cant_cat * prec_cat, 2)
-            st.session_state.lineas_web.append((desc_c, cant_cat, prec_cat, imp_c))
-            st.rerun()
+        prec_def = float(cat_map[sel_cat][1]) if sel_cat in cat_map else 0.0
+        prec_cat = cc2.number_input("Precio Ud (EUR)", value=prec_def, step=1.0, key=f"prec_{sel_cat}")
+        if st.button("+ Anadir del Catalogo", use_container_width=True):
+            if sel_cat in cat_map:
+                desc_c = cat_map[sel_cat][0]
+                imp_c = round(cant_cat * prec_cat, 2)
+                st.session_state.lineas_web.append((desc_c, cant_cat, prec_cat, imp_c))
+                st.rerun()
+            else:
+                st.warning("Elige primero un concepto del desplegable.")
 
     with modo_c2:
         st.markdown("**2. Concepto Libre**")
