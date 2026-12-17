@@ -142,22 +142,42 @@ tab1, tab2, tab3, tab4, tab5 = st.tabs([
 
 # ================= TAB 1: CREAR DOCUMENTO =================
 with tab1:
+    edit_doc = st.session_state.get("edit_presupuesto", None)
+    if edit_doc:
+        st.info(f"**MODO EDICION:** Estas modificando el presupuesto **{edit_doc['numero']}**. Al guardar se actualizaran sus datos manteniendo este numero.")
+        if st.button("Cancelar edicion y volver a documento nuevo"):
+            del st.session_state["edit_presupuesto"]
+            st.session_state.lineas_web = []
+            st.rerun()
+
+    tipos_lista = ["Factura", "Presupuesto", "Recibo Parcial", "Recibo Total"]
+    idx_tipo = 1 if edit_doc else 0
+
     c1, c2, c3 = st.columns(3)
-    tipo = c1.selectbox("Tipo de documento", ["Factura", "Presupuesto", "Recibo Parcial", "Recibo Total"])
+    tipo = c1.selectbox("Tipo de documento", tipos_lista, index=idx_tipo, disabled=bool(edit_doc))
     prefs = {"Factura": "FAC", "Presupuesto": "PRES", "Recibo Parcial": "REC", "Recibo Total": "REC"}
     pref = prefs[tipo]
     anio = datetime.now().year
 
-    num_auto = obtener_siguiente_numero(pref, anio)
-    numero = c2.text_input("Numero", value=num_auto)
-    fecha = c3.text_input("Fecha", value=datetime.now().strftime("%d/%m/%Y"))
+    num_auto = edit_doc["numero"] if edit_doc else obtener_siguiente_numero(pref, anio)
+    numero = c2.text_input("Numero", value=num_auto, disabled=bool(edit_doc))
+    fecha_def = edit_doc["fecha"] if edit_doc else datetime.now().strftime("%d/%m/%Y")
+    fecha = c3.text_input("Fecha", value=fecha_def)
 
     clientes = cargar_clientes()
     cli_map = {f"{r[1]} - {r[2]} ({r[3]})": r for r in clientes}
+    cli_keys = list(cli_map.keys()) if cli_map else ["Sin clientes"]
+
+    idx_cli = 0
+    if edit_doc and cli_map:
+        for i, k in enumerate(cli_keys):
+            if cli_map[k][0] == edit_doc["cliente_id"]:
+                idx_cli = i
+                break
 
     col_cli, col_iva = st.columns([3, 1])
-    sel_cli = col_cli.selectbox("Cliente", list(cli_map.keys()) if cli_map else ["Sin clientes"])
-    iva_def = 0.0 if tipo in ("Recibo Parcial", "Recibo Total") else 21.0
+    sel_cli = col_cli.selectbox("Cliente", cli_keys, index=idx_cli)
+    iva_def = float(edit_doc["iva_pct"]) if edit_doc else (0.0 if tipo in ("Recibo Parcial", "Recibo Total") else 21.0)
     iva_pct = col_iva.number_input("IVA (%)", value=iva_def, step=1.0)
 
     doc_origen_id = None
@@ -260,36 +280,55 @@ with tab1:
             st.session_state.lineas_web = []
             st.rerun()
 
-    notas = st.text_input("Observaciones / Detalle")
+    notas_def = edit_doc["notas"] if edit_doc else ""
+    notas = st.text_input("Observaciones / Detalle", value=notas_def)
     sub = round(sum(x[3] for x in lineas_finales), 2)
     iva_imp = round(sub * (iva_pct / 100), 2)
     total = round(sub + iva_imp, 2)
     st.markdown(f"### TOTAL: {total:.2f} EUR  *(Base: {sub:.2f} + IVA: {iva_imp:.2f})*")
 
-    if st.button("GUARDAR Y GENERAR PDF", type="primary", use_container_width=True):
+    txt_btn_guardar = f"ACTUALIZAR PRESUPUESTO {edit_doc['numero']} Y GENERAR PDF" if edit_doc else "GUARDAR Y GENERAR PDF"
+    if st.button(txt_btn_guardar, type="primary", use_container_width=True):
         if sel_cli not in cli_map or not lineas_finales:
             st.warning("Selecciona un cliente y anade al menos una linea.")
         else:
             conn = get_conn()
             cur = conn.cursor()
             try:
-                cur.execute("""INSERT INTO documentos (tipo, numero, fecha, cliente_id, subtotal, iva_pct, iva_imp, total, notas, doc_origen_id)
-                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                            (tipo, numero.strip(), fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_origen_id))
-                new_id = cur.fetchone()[0]
-                for d, ca, pr, im in lineas_finales:
-                    cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
-                conn.commit()
-                st.session_state.lineas_web = []
-                st.cache_data.clear()
-                pdf_bytes, pdf_name = obtener_pdf_cacheado(new_id)
-                st.success(f"Documento {numero} guardado correctamente.")
-                st.download_button("DESCARGAR PDF AHORA", data=pdf_bytes, file_name=pdf_name, mime="application/pdf", use_container_width=True)
+                if edit_doc:
+                    doc_id_op = edit_doc["id"]
+                    cur.execute("""UPDATE documentos SET fecha=%s, cliente_id=%s, subtotal=%s, iva_pct=%s, iva_imp=%s, total=%s, notas=%s
+                                   WHERE id=%s""",
+                                (fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_id_op))
+                    cur.execute("DELETE FROM lineas WHERE doc_id=%s", (doc_id_op,))
+                    for d, ca, pr, im in lineas_finales:
+                        cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (doc_id_op, d, ca, pr, im))
+                    conn.commit()
+                    del st.session_state["edit_presupuesto"]
+                    st.session_state.lineas_web = []
+                    st.cache_data.clear()
+                    pdf_bytes, pdf_name = obtener_pdf_cacheado(doc_id_op)
+                    st.success(f"Presupuesto {edit_doc['numero']} actualizado correctamente.")
+                    st.download_button("DESCARGAR PDF ACTUALIZADO", data=pdf_bytes, file_name=pdf_name, mime="application/pdf", use_container_width=True)
+                else:
+                    cur.execute("""INSERT INTO documentos (tipo, numero, fecha, cliente_id, subtotal, iva_pct, iva_imp, total, notas, doc_origen_id)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                (tipo, numero.strip(), fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_origen_id))
+                    new_id = cur.fetchone()[0]
+                    for d, ca, pr, im in lineas_finales:
+                        cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
+                    conn.commit()
+                    st.session_state.lineas_web = []
+                    st.cache_data.clear()
+                    pdf_bytes, pdf_name = obtener_pdf_cacheado(new_id)
+                    st.success(f"Documento {numero} guardado correctamente.")
+                    st.download_button("DESCARGAR PDF AHORA", data=pdf_bytes, file_name=pdf_name, mime="application/pdf", use_container_width=True)
             except Exception as e:
                 conn.rollback()
                 st.error(f"Error al guardar (puede que el numero ya exista): {e}")
             finally:
                 conn.close()
+
 
 # ================= TAB 2: HISTORIAL Y PDFS =================
 with tab2:
@@ -352,11 +391,36 @@ with tab2:
         sel_doc = st.selectbox("Seleccionar documento para operar", list(docs_filtrados.keys()))
         doc_sel_row = docs_filtrados[sel_doc]
 
-        bh1, bh2, bh3 = st.columns(3)
+        bh1, bh2, bh3, bh4 = st.columns(4)
         with bh1:
             pdf_b, pdf_n = obtener_pdf_cacheado(doc_sel_row[0])
             st.download_button("Descargar PDF", data=pdf_b, file_name=pdf_n, mime="application/pdf", use_container_width=True)
         with bh2:
+            if doc_sel_row[1] == "Presupuesto":
+                if st.button("Modificar Presupuesto", use_container_width=True):
+                    conn = get_conn()
+                    cur = conn.cursor()
+                    cur.execute("SELECT cliente_id, fecha, iva_pct, notas FROM documentos WHERE id=%s", (doc_sel_row[0],))
+                    d_info = cur.fetchone()
+                    cur.execute("SELECT descripcion, cantidad, precio FROM lineas WHERE doc_id=%s ORDER BY id ASC", (doc_sel_row[0],))
+                    l_info = cur.fetchall()
+                    conn.close()
+
+                    st.session_state["edit_presupuesto"] = {
+                        "id": doc_sel_row[0],
+                        "numero": doc_sel_row[2],
+                        "cliente_id": d_info[0],
+                        "fecha": d_info[1],
+                        "iva_pct": d_info[2],
+                        "notas": d_info[3] or "",
+                    }
+                    st.session_state.lineas_web = [
+                        {"Descripcion": l[0], "Cantidad": float(l[1]), "Precio": float(l[2])}
+                        for l in l_info
+                    ]
+                    st.toast(f"Presupuesto {doc_sel_row[2]} cargado en la pestana '1. Crear Documento'.")
+                    st.rerun()
+        with bh3:
             if doc_sel_row[1] == "Presupuesto":
                 if st.button("Convertir en Factura", use_container_width=True):
                     n_num = obtener_siguiente_numero("FAC", datetime.now().year)
@@ -378,7 +442,7 @@ with tab2:
                     st.cache_data.clear()
                     st.success(f"Convertido a Factura {n_num}")
                     st.rerun()
-        with bh3:
+        with bh4:
             if st.button("Borrar Documento", use_container_width=True):
                 def _del_doc():
                     c_del = get_conn()
@@ -392,6 +456,7 @@ with tab2:
                     f"¿Seguro que deseas eliminar permanentemente el documento {doc_sel_row[2]} ({doc_sel_row[4]})?",
                     _del_doc
                 )
+
     else:
         st.info("No hay documentos que coincidan con el filtro.")
 

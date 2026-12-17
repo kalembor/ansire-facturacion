@@ -85,7 +85,10 @@ def generar_pdf_bytes(doc_id):
     emisor = c.fetchone()
 
     c.execute("""SELECT d.tipo, d.numero, d.fecha, d.subtotal, d.iva_pct, d.iva_imp, d.total, d.notas,
-                        c.codigo, c.nombre, c.nif, c.direccion, c.telefono, c.email, d.doc_origen_id
+                        c.codigo, c.nombre, c.nif, c.direccion, c.telefono, c.email, d.doc_origen_id,
+                        COALESCE(c.calle,''), COALESCE(c.numero_dir,''), COALESCE(c.escalera,''),
+                        COALESCE(c.piso,''), COALESCE(c.puerta,''), COALESCE(c.cp,''),
+                        COALESCE(c.localidad,''), COALESCE(c.provincia,'')
                  FROM documentos d JOIN clientes c ON d.cliente_id = c.id
                  WHERE d.id = %s""", (doc_id,))
     doc = c.fetchone()
@@ -131,7 +134,28 @@ def generar_pdf_bytes(doc_id):
     pdf.set_font("Helvetica", "", 10)
     pdf.cell(0, 6, limpiar_texto(f"Nombre / Razon Social: {doc[9]}"), ln=True)
     pdf.cell(0, 6, limpiar_texto(f"NIF/CIF: {doc[10]}   |   Telefono: {doc[12]}"), ln=True)
-    pdf.multi_cell(0, 6, limpiar_texto(f"Direccion: {doc[11]}"))
+
+    # Construir direccion en 4 lineas
+    via_partes = []
+    if doc[15].strip(): via_partes.append(doc[15].strip())
+    if doc[16].strip(): via_partes.append(f"N {doc[16].strip()}")
+    if doc[17].strip(): via_partes.append(f"Esc. {doc[17].strip()}")
+    if doc[18].strip(): via_partes.append(f"Piso {doc[18].strip()}")
+    if doc[19].strip(): via_partes.append(f"Pta. {doc[19].strip()}")
+    linea_1_dir = ", ".join(via_partes)
+
+    if linea_1_dir or doc[20].strip() or doc[21].strip() or doc[22].strip():
+        if linea_1_dir:
+            pdf.multi_cell(0, 6, limpiar_texto(f"Direccion: {linea_1_dir}"))
+        if doc[20].strip():
+            pdf.cell(0, 6, limpiar_texto(f"Codigo Postal: {doc[20].strip()}"), ln=True)
+        if doc[21].strip():
+            pdf.cell(0, 6, limpiar_texto(f"Localidad: {doc[21].strip()}"), ln=True)
+        if doc[22].strip():
+            pdf.cell(0, 6, limpiar_texto(f"Provincia: {doc[22].strip()}"), ln=True)
+    elif doc[11]:
+        pdf.multi_cell(0, 6, limpiar_texto(f"Direccion: {doc[11]}"))
+
     pdf.ln(5)
 
     def dibujar_cabecera_tabla():
