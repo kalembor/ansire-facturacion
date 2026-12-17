@@ -1,13 +1,13 @@
 import streamlit as st
 import base64
 import os
+import pandas as pd
 from datetime import datetime
 from db_cloud import get_conn, init_db
 from pdf_web import generar_pdf_bytes
 
 st.set_page_config(page_title="Facturacion ANSIRE", page_icon="logo.png", layout="wide")
 
-# Inyectar icono real para iPhone (Apple Touch Icon)
 if os.path.exists("logo.png"):
     with open("logo.png", "rb") as f:
         logo_b64 = base64.b64encode(f.read()).decode()
@@ -21,7 +21,6 @@ if os.path.exists("logo.png"):
 
 VIAS = ["Fontaneria", "Gas", "Electricidad", "Mantenimientos Generales"]
 
-# --- CONTROL DE ACCESO CON CONTRASENA ---
 if "autenticado" not in st.session_state:
     st.session_state.autenticado = False
 
@@ -38,13 +37,102 @@ if not st.session_state.autenticado:
                 st.error("Contrasena incorrecta.")
     st.stop()
 
-# Inicializar tablas en la nube una vez por sesion
 if "db_lista" not in st.session_state:
     init_db()
     st.session_state.db_lista = True
 
 if "lineas_web" not in st.session_state:
     st.session_state.lineas_web = []
+
+def formatear_direccion(calle, num, esc, piso, puerta, cp, loc, prov):
+    bloque_via = []
+    if calle.strip():
+        bloque_via.append(calle.strip())
+    if num.strip():
+        bloque_via.append(f"N {num.strip()}")
+    if esc.strip():
+        bloque_via.append(f"Esc. {esc.strip()}")
+    if piso.strip():
+        bloque_via.append(f"Piso {piso.strip()}")
+    if puerta.strip():
+        bloque_via.append(f"Pta. {puerta.strip()}")
+
+    parte1 = ", ".join(bloque_via)
+
+    bloque_loc = []
+    cp_loc = f"{cp.strip()} {loc.strip()}".strip()
+    if cp_loc:
+        bloque_loc.append(cp_loc)
+    if prov.strip():
+        bloque_loc.append(f"({prov.strip()})")
+
+    parte2 = " ".join(bloque_loc)
+
+    if parte1 and parte2:
+        return f"{parte1} - {parte2}"
+    return parte1 or parte2
+
+@st.cache_data(ttl=120)
+def cargar_clientes():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, codigo, nombre, nif, direccion, telefono, email,
+                          COALESCE(calle,''), COALESCE(numero_dir,''), COALESCE(escalera,''),
+                          COALESCE(piso,''), COALESCE(puerta,''), COALESCE(cp,''),
+                          COALESCE(localidad,''), COALESCE(provincia,'')
+                   FROM clientes ORDER BY nombre ASC""")
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+@st.cache_data(ttl=120)
+def cargar_catalogo(categoria):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT id, codigo, descripcion, precio FROM catalogo WHERE categoria=%s ORDER BY codigo", (categoria,))
+    rows = cur.fetchall()
+    conn.close()
+    return rows
+
+@st.cache_data(ttl=300)
+def cargar_emisor():
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT nombre, nif, direccion, telefono, email, iban FROM emisor WHERE id=1")
+    row = cur.fetchone()
+    conn.close()
+    return row
+
+@st.cache_data(ttl=300)
+def obtener_pdf_cacheado(doc_id):
+    return generar_pdf_bytes(doc_id)
+
+def obtener_siguiente_numero(pref, anio):
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT numero FROM documentos WHERE numero LIKE %s", (f"{pref}-{anio}-%",))
+    nums = cur.fetchall()
+    conn.close()
+    max_n = 0
+    for (n_str,) in nums:
+        try:
+            parte = int(n_str.split("-")[-1])
+            if parte > max_n:
+                max_n = parte
+        except ValueError:
+            pass
+    return f"{pref}-{anio}-{max_n + 1:03d}"
+
+@st.dialog("Confirmar Eliminacion")
+def confirmar_borrado(titulo, mensaje, callback_borrar):
+    st.warning(f"**{titulo}**\n\n{mensaje}")
+    c1, c2 = st.columns(2)
+    if c1.button("Si, eliminar", type="primary", use_container_width=True):
+        callback_borrar()
+        st.cache_data.clear()
+        st.rerun()
+    if c2.button("Cancelar", use_container_width=True):
+        st.rerun()
 
 st.title("Sistema de Facturacion - ANSIRE")
 
@@ -60,17 +148,11 @@ with tab1:
     pref = prefs[tipo]
     anio = datetime.now().year
 
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT COUNT(*) FROM documentos WHERE numero LIKE %s", (f"{pref}-{anio}-%",))
-    cnt = cur.fetchone()[0]
-    num_auto = f"{pref}-{anio}-{cnt + 1:03d}"
-
+    num_auto = obtener_siguiente_numero(pref, anio)
     numero = c2.text_input("Numero", value=num_auto)
     fecha = c3.text_input("Fecha", value=datetime.now().strftime("%d/%m/%Y"))
 
-    cur.execute("SELECT id, codigo, nombre, nif, direccion FROM clientes ORDER BY nombre")
-    clientes = cur.fetchall()
+    clientes = cargar_clientes()
     cli_map = {f"{r[1]} - {r[2]} ({r[3]})": r for r in clientes}
 
     col_cli, col_iva = st.columns([3, 1])
@@ -81,12 +163,21 @@ with tab1:
     doc_origen_id = None
     if tipo in ("Recibo Parcial", "Recibo Total") and sel_cli in cli_map:
         cid = cli_map[sel_cli][0]
-        cur.execute("SELECT id, tipo, numero, total FROM documentos WHERE cliente_id=%s AND tipo IN ('Factura', 'Presupuesto') ORDER BY id DESC", (cid,))
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT d.id, d.tipo, d.numero, d.total, COALESCE(SUM(r.total), 0)
+            FROM documentos d
+            LEFT JOIN documentos r ON r.doc_origen_id = d.id
+            WHERE d.cliente_id = %s AND d.tipo IN ('Factura', 'Presupuesto')
+            GROUP BY d.id, d.tipo, d.numero, d.total
+            ORDER BY d.id DESC
+        """, (cid,))
         docs_orig = cur.fetchall()
+        conn.close()
+
         orig_map = {}
-        for did, dtipo, dnum, dtot in docs_orig:
-            cur.execute("SELECT COALESCE(SUM(total), 0) FROM documentos WHERE doc_origen_id=%s", (did,))
-            pag = cur.fetchone()[0]
+        for did, dtipo, dnum, dtot, pag in docs_orig:
             pend = max(0.0, round(dtot - pag, 2))
             orig_map[f"{dnum} ({dtipo}) - Total: {dtot:.2f} EUR | Pendiente: {pend:.2f} EUR"] = (did, dnum, pend)
         sel_orig = st.selectbox("Vincular a Factura / Presupuesto", list(orig_map.keys()) if orig_map else ["Sin documentos"])
@@ -94,9 +185,8 @@ with tab1:
             doc_origen_id, num_o, pend_o = orig_map[sel_orig]
             if tipo == "Recibo Total" and pend_o > 0:
                 if st.button(f"Cargar liquidacion total ({pend_o:.2f} EUR)"):
-                    st.session_state.lineas_web = [(f"Liquidacion total pendiente de {num_o}", 1.0, pend_o, pend_o)]
+                    st.session_state.lineas_web = [{"Descripcion": f"Liquidacion total pendiente de {num_o}", "Cantidad": 1.0, "Precio": pend_o}]
                     st.rerun()
-    conn.close()
 
     st.divider()
     st.subheader("Anadir Conceptos")
@@ -104,21 +194,19 @@ with tab1:
     with modo_c1:
         st.markdown("**1. Desde Catalogo**")
         via_sel = st.selectbox("Catalogo / Via", VIAS, key="via_doc")
-        conn = get_conn()
-        cur = conn.cursor()
-        cur.execute("SELECT codigo, descripcion, precio FROM catalogo WHERE categoria=%s ORDER BY codigo", (via_sel,))
-        cat_rows = cur.fetchall()
-        conn.close()
-        cat_map = {f"[{r[0]}] {r[1]} ({r[2]:.2f} EUR)": (r[1], r[2]) for r in cat_rows}
+        cat_rows = cargar_catalogo(via_sel)
+        cat_map = {f"[{r[1]}] {r[2]} ({r[3]:.2f} EUR)": (r[2], r[3]) for r in cat_rows}
         sel_cat = st.selectbox("Concepto", list(cat_map.keys()) if cat_map else ["Vacio"])
         cc1, cc2 = st.columns(2)
         cant_cat = cc1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key="cant_cat")
         prec_def = cat_map[sel_cat][1] if sel_cat in cat_map else 0.0
         prec_cat = cc2.number_input("Precio Ud (EUR)", value=float(prec_def), step=1.0, key="prec_cat")
         if st.button("+ Anadir del Catalogo", use_container_width=True) and sel_cat in cat_map:
-            desc_c = cat_map[sel_cat][0]
-            imp_c = round(cant_cat * prec_cat, 2)
-            st.session_state.lineas_web.append((desc_c, cant_cat, prec_cat, imp_c))
+            st.session_state.lineas_web.append({
+                "Descripcion": cat_map[sel_cat][0],
+                "Cantidad": float(cant_cat),
+                "Precio": float(prec_cat)
+            })
             st.rerun()
 
     with modo_c2:
@@ -128,24 +216,58 @@ with tab1:
         cant_lib = cl1.number_input("Cantidad", value=1.0, min_value=0.1, step=1.0, key="cant_lib")
         prec_lib = cl2.number_input("Precio Ud (EUR)", value=0.0, step=1.0, key="prec_lib")
         if st.button("+ Anadir Concepto Libre", use_container_width=True) and desc_lib.strip():
-            imp_l = round(cant_lib * prec_lib, 2)
-            st.session_state.lineas_web.append((desc_lib.strip(), cant_lib, prec_lib, imp_l))
+            st.session_state.lineas_web.append({
+                "Descripcion": desc_lib.strip(),
+                "Cantidad": float(cant_lib),
+                "Precio": float(prec_lib)
+            })
             st.rerun()
 
+    lineas_finales = []
     if st.session_state.lineas_web:
-        st.table([{"Descripcion": x[0], "Cant": x[1], "Precio": f"{x[2]:.2f}", "Importe": f"{x[3]:.2f}"} for x in st.session_state.lineas_web])
-        if st.button("Vaciar lineas"):
+        st.caption("Puedes editar directamente la descripcion, cantidad o precio en la tabla, o seleccionar una fila para borrarla:")
+        df_lineas = pd.DataFrame(st.session_state.lineas_web)
+        df_lineas["Importe"] = (df_lineas["Cantidad"] * df_lineas["Precio"]).round(2)
+
+        edited_df = st.data_editor(
+            df_lineas,
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Descripcion": st.column_config.TextColumn("Descripcion", width="large", required=True),
+                "Cantidad": st.column_config.NumberColumn("Cant.", min_value=0.01, step=0.5, format="%.2f"),
+                "Precio": st.column_config.NumberColumn("Precio Ud (EUR)", step=1.0, format="%.2f"),
+                "Importe": st.column_config.NumberColumn("Importe (EUR)", disabled=True, format="%.2f"),
+            },
+            key="editor_lineas"
+        )
+
+        nuevas_lineas = []
+        for _, row in edited_df.iterrows():
+            if pd.notna(row["Descripcion"]) and str(row["Descripcion"]).strip():
+                cant_v = float(row["Cantidad"]) if pd.notna(row["Cantidad"]) else 1.0
+                prec_v = float(row["Precio"]) if pd.notna(row["Precio"]) else 0.0
+                imp_v = round(cant_v * prec_v, 2)
+                nuevas_lineas.append({"Descripcion": str(row["Descripcion"]).strip(), "Cantidad": cant_v, "Precio": prec_v})
+                lineas_finales.append((str(row["Descripcion"]).strip(), cant_v, prec_v, imp_v))
+
+        if nuevas_lineas != st.session_state.lineas_web:
+            st.session_state.lineas_web = nuevas_lineas
+            st.rerun()
+
+        if st.button("Vaciar todas las lineas"):
             st.session_state.lineas_web = []
             st.rerun()
 
     notas = st.text_input("Observaciones / Detalle")
-    sub = round(sum(x[3] for x in st.session_state.lineas_web), 2)
+    sub = round(sum(x[3] for x in lineas_finales), 2)
     iva_imp = round(sub * (iva_pct / 100), 2)
     total = round(sub + iva_imp, 2)
     st.markdown(f"### TOTAL: {total:.2f} EUR  *(Base: {sub:.2f} + IVA: {iva_imp:.2f})*")
 
     if st.button("GUARDAR Y GENERAR PDF", type="primary", use_container_width=True):
-        if sel_cli not in cli_map or not st.session_state.lineas_web:
+        if sel_cli not in cli_map or not lineas_finales:
             st.warning("Selecciona un cliente y anade al menos una linea.")
         else:
             conn = get_conn()
@@ -155,11 +277,12 @@ with tab1:
                                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                             (tipo, numero.strip(), fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_origen_id))
                 new_id = cur.fetchone()[0]
-                for d, ca, pr, im in st.session_state.lineas_web:
+                for d, ca, pr, im in lineas_finales:
                     cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
                 conn.commit()
                 st.session_state.lineas_web = []
-                pdf_bytes, pdf_name = generar_pdf_bytes(new_id)
+                st.cache_data.clear()
+                pdf_bytes, pdf_name = obtener_pdf_cacheado(new_id)
                 st.success(f"Documento {numero} guardado correctamente.")
                 st.download_button("DESCARGAR PDF AHORA", data=pdf_bytes, file_name=pdf_name, mime="application/pdf", use_container_width=True)
             except Exception as e:
@@ -170,46 +293,59 @@ with tab1:
 
 # ================= TAB 2: HISTORIAL Y PDFS =================
 with tab2:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("""
+        SELECT d.id, d.tipo, d.numero, d.fecha, c.nombre, d.subtotal, d.iva_imp, d.total, c.codigo,
+               COALESCE(SUM(r.total), 0) AS pagado,
+               (SELECT COUNT(*) FROM documentos f WHERE f.tipo = 'Factura' AND f.notas LIKE '%%' || d.numero || '%%') AS facturado_cnt
+        FROM documentos d
+        JOIN clientes c ON d.cliente_id = c.id
+        LEFT JOIN documentos r ON r.doc_origen_id = d.id
+        GROUP BY d.id, d.tipo, d.numero, d.fecha, c.nombre, d.subtotal, d.iva_imp, d.total, c.codigo
+        ORDER BY d.id DESC
+    """)
+    docs_all = cur.fetchall()
+    conn.close()
+
+    tot_facturado = sum(r[7] for r in docs_all if r[1] == "Factura")
+    tot_cobrado = sum(min(r[7], r[9]) for r in docs_all if r[1] == "Factura")
+    tot_pendiente = max(0.0, round(tot_facturado - tot_cobrado, 2))
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Total Facturado", f"{tot_facturado:.2f} EUR")
+    m2.metric("Total Cobrado (Facturas)", f"{tot_cobrado:.2f} EUR")
+    m3.metric("Pendiente de Cobro", f"{tot_pendiente:.2f} EUR")
+    st.divider()
+
     fb1, fb2, fb3 = st.columns([2, 1, 1])
     busq = fb1.text_input("Buscar por cliente o numero").strip().lower()
     f_tipo = fb2.selectbox("Filtrar Tipo", ["Todos", "Factura", "Presupuesto", "Recibo Parcial", "Recibo Total"])
     f_est = fb3.selectbox("Filtrar Estado", ["Todos", "Pendiente", "Parcial", "PAGADO", "Facturado", "Abonado"])
 
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("""SELECT d.id, d.tipo, d.numero, d.fecha, c.nombre, d.subtotal, d.iva_imp, d.total, c.codigo
-                   FROM documentos d JOIN clientes c ON d.cliente_id = c.id ORDER BY d.id DESC""")
-    docs_all = cur.fetchall()
-
     docs_filtrados = {}
     tabla_hist = []
     for r in docs_all:
+        did, dtipo, dnum, dfecha, cnom, dsub, diva, dtot, ccod, pag, fact_cnt = r
         estado = "-"
-        if r[1] in ("Recibo Parcial", "Recibo Total"):
+        if dtipo in ("Recibo Parcial", "Recibo Total"):
             estado = "Abonado"
-        elif r[1] == "Presupuesto":
-            cur.execute("SELECT COUNT(*) FROM documentos WHERE tipo='Factura' AND notas LIKE %s", (f"%{r[2]}%",))
-            if cur.fetchone()[0] > 0:
-                estado = "Facturado"
-            else:
-                cur.execute("SELECT COALESCE(SUM(total), 0) FROM documentos WHERE doc_origen_id=%s", (r[0],))
-                pag = cur.fetchone()[0]
-                pend = round(r[7] - pag, 2)
-                estado = "PAGADO" if (pend <= 0 and r[7] > 0) else (f"Parcial (Falta {pend:.2f})" if pag > 0 else "Pendiente")
-        elif r[1] == "Factura":
-            cur.execute("SELECT COALESCE(SUM(total), 0) FROM documentos WHERE doc_origen_id=%s", (r[0],))
-            pag = cur.fetchone()[0]
-            pend = round(r[7] - pag, 2)
-            estado = "PAGADO" if (pend <= 0 and r[7] > 0) else (f"Parcial (Falta {pend:.2f})" if pag > 0 else "Pendiente")
+        elif dtipo == "Presupuesto" and fact_cnt > 0:
+            estado = "Facturado"
+        elif dtipo in ("Factura", "Presupuesto"):
+            pend = round(dtot - pag, 2)
+            estado = "PAGADO" if (pend <= 0 and dtot > 0) else (f"Parcial (Falta {pend:.2f})" if pag > 0 else "Pendiente")
 
-        if f_tipo != "Todos" and r[1] != f_tipo: continue
-        if f_est != "Todos" and not estado.startswith(f_est): continue
-        if busq and (busq not in r[4].lower() and busq not in r[2].lower() and busq not in r[8].lower()): continue
+        if f_tipo != "Todos" and dtipo != f_tipo:
+            continue
+        if f_est != "Todos" and not estado.startswith(f_est):
+            continue
+        if busq and (busq not in cnom.lower() and busq not in dnum.lower() and busq not in ccod.lower()):
+            continue
 
-        etq = f"{r[2]} | {r[1]} | {r[4]} | {r[7]:.2f} EUR [{estado}]"
+        etq = f"{dnum} | {dtipo} | {cnom} | {dtot:.2f} EUR [{estado}]"
         docs_filtrados[etq] = r
-        tabla_hist.append({"Numero": r[2], "Tipo": r[1], "Fecha": r[3], "Cliente": r[4], "Total": f"{r[7]:.2f} EUR", "Estado": estado})
-    conn.close()
+        tabla_hist.append({"Numero": dnum, "Tipo": dtipo, "Fecha": dfecha, "Cliente": cnom, "Total": f"{dtot:.2f} EUR", "Estado": estado})
 
     if tabla_hist:
         st.dataframe(tabla_hist, use_container_width=True, hide_index=True)
@@ -218,17 +354,15 @@ with tab2:
 
         bh1, bh2, bh3 = st.columns(3)
         with bh1:
-            pdf_b, pdf_n = generar_pdf_bytes(doc_sel_row[0])
+            pdf_b, pdf_n = obtener_pdf_cacheado(doc_sel_row[0])
             st.download_button("Descargar PDF", data=pdf_b, file_name=pdf_n, mime="application/pdf", use_container_width=True)
         with bh2:
             if doc_sel_row[1] == "Presupuesto":
                 if st.button("Convertir en Factura", use_container_width=True):
+                    n_num = obtener_siguiente_numero("FAC", datetime.now().year)
+                    f_hoy = datetime.now().strftime("%d/%m/%Y")
                     conn = get_conn()
                     cur = conn.cursor()
-                    anio_c = datetime.now().year
-                    cur.execute("SELECT COUNT(*) FROM documentos WHERE numero LIKE %s", (f"FAC-{anio_c}-%",))
-                    n_num = f"FAC-{anio_c}-{cur.fetchone()[0] + 1:03d}"
-                    f_hoy = datetime.now().strftime("%d/%m/%Y")
                     cur.execute("SELECT cliente_id, subtotal, iva_pct, iva_imp, total, notas FROM documentos WHERE id=%s", (doc_sel_row[0],))
                     orig = cur.fetchone()
                     n_final = f"{orig[5]} | Factura correspondiente al presupuesto {doc_sel_row[2]}.".strip(" |")
@@ -241,28 +375,30 @@ with tab2:
                         cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (nid, l[0], l[1], l[2], l[3]))
                     conn.commit()
                     conn.close()
+                    st.cache_data.clear()
                     st.success(f"Convertido a Factura {n_num}")
                     st.rerun()
         with bh3:
             if st.button("Borrar Documento", use_container_width=True):
-                conn = get_conn()
-                cur = conn.cursor()
-                cur.execute("DELETE FROM lineas WHERE doc_id=%s", (doc_sel_row[0],))
-                cur.execute("DELETE FROM documentos WHERE id=%s", (doc_sel_row[0],))
-                conn.commit()
-                conn.close()
-                st.rerun()
+                def _del_doc():
+                    c_del = get_conn()
+                    cur_d = c_del.cursor()
+                    cur_d.execute("DELETE FROM lineas WHERE doc_id=%s", (doc_sel_row[0],))
+                    cur_d.execute("DELETE FROM documentos WHERE id=%s", (doc_sel_row[0],))
+                    c_del.commit()
+                    c_del.close()
+                confirmar_borrado(
+                    f"Borrar {doc_sel_row[2]}",
+                    f"¿Seguro que deseas eliminar permanentemente el documento {doc_sel_row[2]} ({doc_sel_row[4]})?",
+                    _del_doc
+                )
     else:
         st.info("No hay documentos que coincidan con el filtro.")
 
 # ================= TAB 3: CATALOGO POR VIAS =================
 with tab3:
     via_gestion = st.selectbox("Selecciona Via / Especialidad", VIAS, key="via_gestion")
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT id, codigo, descripcion, precio FROM catalogo WHERE categoria=%s ORDER BY codigo", (via_gestion,))
-    items_cat = cur.fetchall()
-    conn.close()
+    items_cat = cargar_catalogo(via_gestion)
 
     with st.form("form_nuevo_cat", clear_on_submit=True):
         st.markdown(f"**Anadir nuevo concepto a {via_gestion}**")
@@ -275,11 +411,20 @@ with tab3:
                 pref = prefs[via_gestion]
                 conn = get_conn()
                 cur = conn.cursor()
-                cur.execute("SELECT COUNT(*) FROM catalogo WHERE codigo LIKE %s", (f"{pref}-%",))
-                cod = f"{pref}-{cur.fetchone()[0] + 1:03d}"
+                cur.execute("SELECT codigo FROM catalogo WHERE codigo LIKE %s", (f"{pref}-%",))
+                max_c = 0
+                for (c_str,) in cur.fetchall():
+                    try:
+                        val = int(c_str.split("-")[-1])
+                        if val > max_c:
+                            max_c = val
+                    except ValueError:
+                        pass
+                cod = f"{pref}-{max_c + 1:03d}"
                 cur.execute("INSERT INTO catalogo (codigo, categoria, descripcion, precio) VALUES (%s, %s, %s, %s)", (cod, via_gestion, c_desc.strip(), c_prec))
                 conn.commit()
                 conn.close()
+                st.cache_data.clear()
                 st.rerun()
 
     if items_cat:
@@ -297,6 +442,7 @@ with tab3:
             cur.execute("UPDATE catalogo SET descripcion=%s, precio=%s WHERE id=%s", (n_desc.strip(), n_prec, item_c[0]))
             conn.commit()
             conn.close()
+            st.cache_data.clear()
             st.rerun()
         if bc2.button("Borrar Concepto", use_container_width=True):
             conn = get_conn()
@@ -304,14 +450,14 @@ with tab3:
             cur.execute("DELETE FROM catalogo WHERE id=%s", (item_c[0],))
             conn.commit()
             conn.close()
+            st.cache_data.clear()
             st.rerun()
 
 # ================= TAB 4: CLIENTES =================
 with tab4:
+    lista_cli = cargar_clientes()
     conn = get_conn()
     cur = conn.cursor()
-    cur.execute("SELECT id, codigo, nombre, nif, direccion, telefono, email FROM clientes ORDER BY codigo ASC")
-    lista_cli = cur.fetchall()
     cur.execute("SELECT COALESCE(MAX(id), 0) FROM clientes")
     next_cli_num = cur.fetchone()[0] + 1
     conn.close()
@@ -322,18 +468,39 @@ with tab4:
         cli_cod = cl_0.text_input("Codigo Cliente *", value=f"CLI-{next_cli_num:03d}")
         cli_nom = cl_a.text_input("Nombre / Empresa *")
         cli_nif = cl_b.text_input("NIF / CIF")
-        cli_dir = st.text_input("Direccion")
+
+        st.markdown("*Datos de Direccion*")
+        d1, d2, d3, d4, d5 = st.columns([3, 1, 1, 1, 1])
+        cli_calle = d1.text_input("Direccion")
+        cli_num = d2.text_input("Numero")
+        cli_esc = d3.text_input("Escalera")
+        cli_piso = d4.text_input("Piso")
+        cli_pta = d5.text_input("Puerta")
+
+        d6, d7, d8 = st.columns([1, 2, 2])
+        cli_cp = d6.text_input("Codigo Postal")
+        cli_loc = d7.text_input("Localidad")
+        cli_prov = d8.text_input("Provincia")
+
+        st.markdown("*Contacto*")
         cl_c, cl_d = st.columns(2)
         cli_tel = cl_c.text_input("Telefono")
         cli_ema = cl_d.text_input("Email")
+
         if st.form_submit_button("Anadir Cliente"):
             if cli_nom.strip() and cli_cod.strip():
+                dir_completa = formatear_direccion(cli_calle, cli_num, cli_esc, cli_piso, cli_pta, cli_cp, cli_loc, cli_prov)
                 conn = get_conn()
                 cur = conn.cursor()
                 try:
-                    cur.execute("INSERT INTO clientes (codigo, nombre, nif, direccion, telefono, email) VALUES (%s, %s, %s, %s, %s, %s)",
-                                (cli_cod.strip(), cli_nom.strip(), cli_nif.strip(), cli_dir.strip(), cli_tel.strip(), cli_ema.strip()))
+                    cur.execute("""INSERT INTO clientes
+                                   (codigo, nombre, nif, direccion, telefono, email, calle, numero_dir, escalera, piso, puerta, cp, localidad, provincia)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                (cli_cod.strip(), cli_nom.strip(), cli_nif.strip(), dir_completa, cli_tel.strip(), cli_ema.strip(),
+                                 cli_calle.strip(), cli_num.strip(), cli_esc.strip(), cli_piso.strip(), cli_pta.strip(),
+                                 cli_cp.strip(), cli_loc.strip(), cli_prov.strip()))
                     conn.commit()
+                    st.cache_data.clear()
                     st.success(f"Cliente {cli_cod.strip()} creado.")
                     st.rerun()
                 except Exception as e:
@@ -343,29 +510,57 @@ with tab4:
                     conn.close()
 
     if lista_cli:
-        st.dataframe([{"Codigo": x[1], "Nombre": x[2], "NIF": x[3], "Direccion": x[4], "Telefono": x[5], "Email": x[6]} for x in lista_cli], use_container_width=True, hide_index=True)
+        st.dataframe([
+            {
+                "Codigo": x[1], "Nombre": x[2], "NIF": x[3],
+                "Direccion": x[4], "CP": x[12], "Localidad": x[13], "Provincia": x[14],
+                "Telefono": x[5], "Email": x[6]
+            } for x in lista_cli
+        ], use_container_width=True, hide_index=True)
+
         cli_edit_map = {f"{x[1]} - {x[2]}": x for x in lista_cli}
         sel_cli_e = st.selectbox("Seleccionar cliente para editar o borrar", list(cli_edit_map.keys()), key="sel_cli_edit_box")
         c_row = cli_edit_map[sel_cli_e]
         cid_e = c_row[0]
 
+        calle_val = c_row[7] if c_row[7] else (c_row[4] or "")
+
         e0, ea, eb = st.columns([1, 2, 1])
         e_cod = e0.text_input("Codigo Cliente", value=c_row[1] or "", key=f"eccod_{cid_e}")
         e_nom = ea.text_input("Nombre", value=c_row[2] or "", key=f"ecn_{cid_e}")
         e_nif = eb.text_input("NIF", value=c_row[3] or "", key=f"ecnif_{cid_e}")
-        e_dir = st.text_input("Direccion", value=c_row[4] or "", key=f"ecdir_{cid_e}")
+
+        ed1, ed2, ed3, ed4, ed5 = st.columns([3, 1, 1, 1, 1])
+        e_calle = ed1.text_input("Direccion", value=calle_val, key=f"eccalle_{cid_e}")
+        e_num = ed2.text_input("Numero", value=c_row[8] or "", key=f"ecnum_{cid_e}")
+        e_esc = ed3.text_input("Escalera", value=c_row[9] or "", key=f"ecesc_{cid_e}")
+        e_piso = ed4.text_input("Piso", value=c_row[10] or "", key=f"ecpiso_{cid_e}")
+        e_pta = ed5.text_input("Puerta", value=c_row[11] or "", key=f"ecpta_{cid_e}")
+
+        ed6, ed7, ed8 = st.columns([1, 2, 2])
+        e_cp = ed6.text_input("Codigo Postal", value=c_row[12] or "", key=f"eccp_{cid_e}")
+        e_loc = ed7.text_input("Localidad", value=c_row[13] or "", key=f"ecloc_{cid_e}")
+        e_prov = ed8.text_input("Provincia", value=c_row[14] or "", key=f"ecprov_{cid_e}")
+
         ec, ed = st.columns(2)
         e_tel = ec.text_input("Telefono", value=c_row[5] or "", key=f"ectel_{cid_e}")
         e_ema = ed.text_input("Email", value=c_row[6] or "", key=f"ecema_{cid_e}")
 
         b_cl1, b_cl2 = st.columns(2)
         if b_cl1.button("Guardar Cambios Cliente", use_container_width=True):
+            dir_edit_completa = formatear_direccion(e_calle, e_num, e_esc, e_piso, e_pta, e_cp, e_loc, e_prov)
             conn = get_conn()
             cur = conn.cursor()
             try:
-                cur.execute("UPDATE clientes SET codigo=%s, nombre=%s, nif=%s, direccion=%s, telefono=%s, email=%s WHERE id=%s",
-                            (e_cod.strip(), e_nom.strip(), e_nif.strip(), e_dir.strip(), e_tel.strip(), e_ema.strip(), cid_e))
+                cur.execute("""UPDATE clientes SET
+                               codigo=%s, nombre=%s, nif=%s, direccion=%s, telefono=%s, email=%s,
+                               calle=%s, numero_dir=%s, escalera=%s, piso=%s, puerta=%s, cp=%s, localidad=%s, provincia=%s
+                               WHERE id=%s""",
+                            (e_cod.strip(), e_nom.strip(), e_nif.strip(), dir_edit_completa, e_tel.strip(), e_ema.strip(),
+                             e_calle.strip(), e_num.strip(), e_esc.strip(), e_piso.strip(), e_pta.strip(),
+                             e_cp.strip(), e_loc.strip(), e_prov.strip(), cid_e))
                 conn.commit()
+                st.cache_data.clear()
                 st.success("Cliente actualizado.")
                 st.rerun()
             except Exception as e:
@@ -374,20 +569,21 @@ with tab4:
             finally:
                 conn.close()
         if b_cl2.button("Borrar Cliente", use_container_width=True):
-            conn = get_conn()
-            cur = conn.cursor()
-            cur.execute("DELETE FROM clientes WHERE id=%s", (cid_e,))
-            conn.commit()
-            conn.close()
-            st.rerun()
+            def _del_cli():
+                c_del = get_conn()
+                cur_d = c_del.cursor()
+                cur_d.execute("DELETE FROM clientes WHERE id=%s", (cid_e,))
+                c_del.commit()
+                c_del.close()
+            confirmar_borrado(
+                f"Borrar cliente {c_row[2]}",
+                "¿Seguro que deseas eliminar este cliente? Si tiene facturas asociadas podrian quedar huerfanas.",
+                _del_cli
+            )
 
 # ================= TAB 5: MIS DATOS =================
 with tab5:
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("SELECT nombre, nif, direccion, telefono, email, iban FROM emisor WHERE id=1")
-    em = cur.fetchone()
-    conn.close()
+    em = cargar_emisor()
 
     with st.form("form_emisor"):
         st.markdown("**Datos de cabecera de ANSIRE**")
@@ -404,6 +600,7 @@ with tab5:
                         (em_nom.strip(), em_nif.strip(), em_dir.strip(), em_tel.strip(), em_ema.strip(), em_iba.strip()))
             conn.commit()
             conn.close()
+            st.cache_data.clear()
             st.success("Datos de empresa guardados.")
 
     st.divider()
@@ -419,6 +616,7 @@ with tab5:
                 cur.execute("TRUNCATE TABLE lineas, documentos RESTART IDENTITY")
                 conn.commit()
                 conn.close()
+                st.cache_data.clear()
                 st.success("Todos los documentos borrados y contadores a cero.")
                 st.rerun()
             else:
@@ -432,6 +630,7 @@ with tab5:
                 cur.execute("TRUNCATE TABLE clientes RESTART IDENTITY")
                 conn.commit()
                 conn.close()
+                st.cache_data.clear()
                 st.success("Todos los clientes borrados y contador reiniciado a CLI-001.")
                 st.rerun()
             else:

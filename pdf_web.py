@@ -2,14 +2,29 @@ import os
 from fpdf import FPDF
 from db_cloud import get_conn
 
-class PDF(FPDF):
-    def header(self):
-        conn = get_conn()
-        c = conn.cursor()
-        c.execute("SELECT nombre, nif, direccion, telefono, email, iban FROM emisor WHERE id=1")
-        emisor = c.fetchone()
-        conn.close()
+def limpiar_texto(txt):
+    if txt is None:
+        return ""
+    reemplazos = {
+        "€": "EUR",
+        "–": "-",
+        "—": "-",
+        "“": '"',
+        "”": '"',
+        "‘": "'",
+        "’": "'",
+    }
+    res = str(txt)
+    for k, v in reemplazos.items():
+        res = res.replace(k, v)
+    return res.encode("latin-1", "replace").decode("latin-1")
 
+class PDF(FPDF):
+    def __init__(self, emisor):
+        super().__init__()
+        self.emisor = emisor or ("", "", "", "", "", "")
+
+    def header(self):
         tiene_logo = False
         ancho_logo = 42
         for nombre_logo in ("logo.png", "logo.jpg", "logo.jpeg"):
@@ -30,21 +45,23 @@ class PDF(FPDF):
         y_fin_izq = self.get_y()
         self.set_xy(60, 10)
         self.set_font("Helvetica", "B", 14)
-        self.cell(0, 7, emisor[0] or "MI EMPRESA / AUTONOMO", ln=True, align="R")
+        self.cell(0, 7, limpiar_texto(self.emisor[0] or "MI EMPRESA / AUTONOMO"), ln=True, align="R")
 
         self.set_x(60)
         self.set_font("Helvetica", "", 9)
-        if emisor[1]:
-            self.cell(0, 5, f"NIF/CIF: {emisor[1]}", ln=True, align="R")
+        if self.emisor[1]:
+            self.cell(0, 5, limpiar_texto(f"NIF/CIF: {self.emisor[1]}"), ln=True, align="R")
             self.set_x(60)
-        if emisor[2]:
-            self.cell(0, 5, f"Direccion: {emisor[2]}", ln=True, align="R")
+        if self.emisor[2]:
+            self.multi_cell(0, 5, limpiar_texto(f"Direccion: {self.emisor[2]}"), align="R")
             self.set_x(60)
         contacto = []
-        if emisor[3]: contacto.append(f"Tel: {emisor[3]}")
-        if emisor[4]: contacto.append(f"Email: {emisor[4]}")
+        if self.emisor[3]:
+            contacto.append(f"Tel: {self.emisor[3]}")
+        if self.emisor[4]:
+            contacto.append(f"Email: {self.emisor[4]}")
         if contacto:
-            self.cell(0, 5, " | ".join(contacto), ln=True, align="R")
+            self.cell(0, 5, limpiar_texto(" | ".join(contacto)), ln=True, align="R")
 
         y_linea = max(self.get_y() + 4, y_fin_izq + 4, 42)
         self.set_draw_color(200, 0, 0)
@@ -55,25 +72,25 @@ class PDF(FPDF):
 
     def footer(self):
         self.set_y(-20)
-        conn = get_conn()
-        c = conn.cursor()
-        c.execute("SELECT iban FROM emisor WHERE id=1")
-        iban = c.fetchone()[0]
-        conn.close()
+        iban = self.emisor[5]
         self.set_font("Helvetica", "I", 8)
         if iban:
-            self.cell(0, 5, f"Forma de pago / Transferencia IBAN: {iban}", ln=True, align="C")
+            self.cell(0, 5, limpiar_texto(f"Forma de pago / Transferencia IBAN: {iban}"), ln=True, align="C")
         self.cell(0, 5, f"Pagina {self.page_no()}", align="C")
 
 def generar_pdf_bytes(doc_id):
     conn = get_conn()
     c = conn.cursor()
+    c.execute("SELECT nombre, nif, direccion, telefono, email, iban FROM emisor WHERE id=1")
+    emisor = c.fetchone()
+
     c.execute("""SELECT d.tipo, d.numero, d.fecha, d.subtotal, d.iva_pct, d.iva_imp, d.total, d.notas,
                         c.codigo, c.nombre, c.nif, c.direccion, c.telefono, c.email, d.doc_origen_id
                  FROM documentos d JOIN clientes c ON d.cliente_id = c.id
                  WHERE d.id = %s""", (doc_id,))
     doc = c.fetchone()
-    c.execute("SELECT descripcion, cantidad, precio, importe FROM lineas WHERE doc_id = %s", (doc_id,))
+
+    c.execute("SELECT descripcion, cantidad, precio, importe FROM lineas WHERE doc_id = %s ORDER BY id ASC", (doc_id,))
     lineas = c.fetchall()
 
     resumen_recibo = None
@@ -97,42 +114,67 @@ def generar_pdf_bytes(doc_id):
             esta_pagado = True
     conn.close()
 
-    pdf = PDF()
+    pdf = PDF(emisor)
+    pdf.set_auto_page_break(auto=True, margin=25)
     pdf.add_page()
     pdf.set_draw_color(200, 0, 0)
 
     pdf.set_font("Helvetica", "B", 16)
-    pdf.cell(110, 10, doc[0].upper())
+    pdf.cell(110, 10, limpiar_texto(doc[0].upper()))
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 10, f"N: {doc[1]}  |  Fecha: {doc[2]}", ln=True, align="R")
+    pdf.cell(0, 10, limpiar_texto(f"N: {doc[1]}  |  Fecha: {doc[2]}"), ln=True, align="R")
     pdf.ln(3)
 
     pdf.set_fill_color(240, 240, 240)
     pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(0, 7, f" DATOS DEL CLIENTE ({doc[8]})", ln=True, fill=True)
+    pdf.cell(0, 7, limpiar_texto(f" DATOS DEL CLIENTE ({doc[8]})"), ln=True, fill=True)
     pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, f"Nombre / Razon Social: {doc[9]}", ln=True)
-    pdf.cell(0, 6, f"NIF/CIF: {doc[10]}   |   Telefono: {doc[12]}", ln=True)
-    pdf.cell(0, 6, f"Direccion: {doc[11]}", ln=True)
-    pdf.ln(6)
+    pdf.cell(0, 6, limpiar_texto(f"Nombre / Razon Social: {doc[9]}"), ln=True)
+    pdf.cell(0, 6, limpiar_texto(f"NIF/CIF: {doc[10]}   |   Telefono: {doc[12]}"), ln=True)
+    pdf.multi_cell(0, 6, limpiar_texto(f"Direccion: {doc[11]}"))
+    pdf.ln(5)
 
-    pdf.set_fill_color(50, 70, 100)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(100, 8, " Descripcion / Concepto", border=1, fill=True)
-    pdf.cell(25, 8, "Cant.", border=1, align="C", fill=True)
-    pdf.cell(32, 8, "Precio Ud.", border=1, align="R", fill=True)
-    pdf.cell(33, 8, "Importe", border=1, align="R", fill=True, ln=True)
+    def dibujar_cabecera_tabla():
+        pdf.set_fill_color(50, 70, 100)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(100, 8, " Descripcion / Concepto", border=1, fill=True)
+        pdf.cell(25, 8, "Cant.", border=1, align="C", fill=True)
+        pdf.cell(32, 8, "Precio Ud.", border=1, align="R", fill=True)
+        pdf.cell(33, 8, "Importe", border=1, align="R", fill=True, ln=True)
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_font("Helvetica", "", 10)
 
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", "", 10)
+    dibujar_cabecera_tabla()
+
     for desc, cant, precio, imp in lineas:
-        pdf.cell(100, 8, f" {desc}", border=1)
-        pdf.cell(25, 8, f"{cant:g}", border=1, align="C")
-        pdf.cell(32, 8, f"{precio:.2f} EUR", border=1, align="R")
-        pdf.cell(33, 8, f"{imp:.2f} EUR", border=1, align="R", ln=True)
+        texto_desc = limpiar_texto(desc)
+        # Calcular altura necesaria segun longitud del texto
+        lineas_txt = pdf.multi_cell(98, 6, texto_desc, split_only=True)
+        alto_fila = max(8, len(lineas_txt) * 6 + 2)
+
+        if pdf.get_y() + alto_fila > 265:
+            pdf.add_page()
+            dibujar_cabecera_tabla()
+
+        x_ini = pdf.get_x()
+        y_ini = pdf.get_y()
+
+        # Dibujar recuadro de descripcion y texto multilinea
+        pdf.rect(x_ini, y_ini, 100, alto_fila)
+        pdf.set_xy(x_ini + 1, y_ini + 1)
+        pdf.multi_cell(98, 6, texto_desc, border=0, align="L")
+
+        # Dibujar resto de columnas alineadas a la misma altura
+        pdf.set_xy(x_ini + 100, y_ini)
+        pdf.cell(25, alto_fila, f"{cant:g}", border=1, align="C")
+        pdf.cell(32, alto_fila, f"{precio:.2f} EUR", border=1, align="R")
+        pdf.cell(33, alto_fila, f"{imp:.2f} EUR", border=1, align="R", ln=True)
 
     pdf.ln(5)
+    if pdf.get_y() > 245:
+        pdf.add_page()
+
     if not resumen_recibo:
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(125, 7, "")
@@ -161,7 +203,7 @@ def generar_pdf_bytes(doc_id):
         pdf.ln(6)
         pdf.set_fill_color(245, 248, 255)
         pdf.set_font("Helvetica", "B", 10)
-        pdf.cell(0, 7, f" ESTADO DE CUENTA (Referencia: {resumen_recibo[0]})", border=1, ln=True, fill=True)
+        pdf.cell(0, 7, limpiar_texto(f" ESTADO DE CUENTA (Referencia: {resumen_recibo[0]})"), border=1, ln=True, fill=True)
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(95, 7, f" Importe Total Documento: {resumen_recibo[1]:.2f} EUR", border="L")
         pdf.cell(95, 7, f"Pagado anteriormente: {resumen_recibo[2]:.2f} EUR ", border="R", align="R", ln=True)
@@ -174,7 +216,8 @@ def generar_pdf_bytes(doc_id):
         pdf.set_font("Helvetica", "B", 10)
         pdf.cell(0, 6, "Observaciones / Detalle de pago:", ln=True)
         pdf.set_font("Helvetica", "", 10)
-        pdf.multi_cell(0, 6, doc[7])
+        pdf.multi_cell(0, 6, limpiar_texto(doc[7]))
 
-    nombre_pdf = f"{doc[1]}_{doc[9].replace(' ', '_')}.pdf"
+    nombre_pdf = f"{doc[1]}_{limpiar_texto(doc[9]).replace(' ', '_')}.pdf"
     return bytes(pdf.output()), nombre_pdf
+

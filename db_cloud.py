@@ -11,9 +11,19 @@ def init_db():
                     id INTEGER PRIMARY KEY, nombre TEXT, nif TEXT,
                     direccion TEXT, telefono TEXT, email TEXT, iban TEXT)""")
     c.execute("INSERT INTO emisor VALUES (1, '', '', '', '', '', '') ON CONFLICT (id) DO NOTHING")
+    
     c.execute("""CREATE TABLE IF NOT EXISTS clientes (
                     id SERIAL PRIMARY KEY, codigo TEXT UNIQUE, nombre TEXT,
                     nif TEXT, direccion TEXT, telefono TEXT, email TEXT)""")
+    
+    # Añadir columnas desglosadas de direccion si no existen
+    cols_dir = [
+        "calle", "numero_dir", "escalera", "piso",
+        "puerta", "cp", "localidad", "provincia"
+    ]
+    for col in cols_dir:
+        c.execute(f"ALTER TABLE clientes ADD COLUMN IF NOT EXISTS {col} TEXT DEFAULT ''")
+
     c.execute("""CREATE TABLE IF NOT EXISTS catalogo (
                     id SERIAL PRIMARY KEY, codigo TEXT UNIQUE, categoria TEXT,
                     descripcion TEXT, precio REAL)""")
