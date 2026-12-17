@@ -135,7 +135,6 @@ def generar_pdf_bytes(doc_id):
     pdf.cell(0, 6, limpiar_texto(f"Nombre / Razon Social: {doc[9]}"), ln=True)
     pdf.cell(0, 6, limpiar_texto(f"NIF/CIF: {doc[10]}   |   Telefono: {doc[12]}"), ln=True)
 
-    # Construir direccion en 4 lineas
     via_partes = []
     if doc[15].strip(): via_partes.append(doc[15].strip())
     if doc[16].strip(): via_partes.append(f"N {doc[16].strip()}")
@@ -146,14 +145,22 @@ def generar_pdf_bytes(doc_id):
 
     if linea_1_dir or doc[20].strip() or doc[21].strip() or doc[22].strip():
         if linea_1_dir:
+            pdf.set_x(10)
             pdf.multi_cell(0, 6, limpiar_texto(f"Direccion: {linea_1_dir}"))
         if doc[20].strip():
-            pdf.cell(0, 6, limpiar_texto(f"Codigo Postal: {doc[20].strip()}"), ln=True)
+            pdf.set_x(10)
+            pdf.cell(0, 6, limpiar_texto(f"Codigo Postal: {doc[20].strip()}"))
+            pdf.ln(6)
         if doc[21].strip():
-            pdf.cell(0, 6, limpiar_texto(f"Localidad: {doc[21].strip()}"), ln=True)
+            pdf.set_x(10)
+            pdf.cell(0, 6, limpiar_texto(f"Localidad: {doc[21].strip()}"))
+            pdf.ln(6)
         if doc[22].strip():
-            pdf.cell(0, 6, limpiar_texto(f"Provincia: {doc[22].strip()}"), ln=True)
+            pdf.set_x(10)
+            pdf.cell(0, 6, limpiar_texto(f"Provincia: {doc[22].strip()}"))
+            pdf.ln(6)
     elif doc[11]:
+        pdf.set_x(10)
         pdf.multi_cell(0, 6, limpiar_texto(f"Direccion: {doc[11]}"))
 
     pdf.ln(5)
@@ -173,7 +180,6 @@ def generar_pdf_bytes(doc_id):
 
     for desc, cant, precio, imp in lineas:
         texto_desc = limpiar_texto(desc)
-        # Calcular altura necesaria segun longitud del texto
         lineas_txt = pdf.multi_cell(98, 6, texto_desc, split_only=True)
         alto_fila = max(8, len(lineas_txt) * 6 + 2)
 
@@ -184,12 +190,10 @@ def generar_pdf_bytes(doc_id):
         x_ini = pdf.get_x()
         y_ini = pdf.get_y()
 
-        # Dibujar recuadro de descripcion y texto multilinea
         pdf.rect(x_ini, y_ini, 100, alto_fila)
         pdf.set_xy(x_ini + 1, y_ini + 1)
         pdf.multi_cell(98, 6, texto_desc, border=0, align="L")
 
-        # Dibujar resto de columnas alineadas a la misma altura
         pdf.set_xy(x_ini + 100, y_ini)
         pdf.cell(25, alto_fila, f"{cant:g}", border=1, align="C")
         pdf.cell(32, alto_fila, f"{precio:.2f} EUR", border=1, align="R")
@@ -244,4 +248,3 @@ def generar_pdf_bytes(doc_id):
 
     nombre_pdf = f"{doc[1]}_{limpiar_texto(doc[9]).replace(' ', '_')}.pdf"
     return bytes(pdf.output()), nombre_pdf
-
