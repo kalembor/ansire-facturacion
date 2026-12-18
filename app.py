@@ -209,14 +209,15 @@ with tab1:
                     st.session_state.lineas_web = [{"Descripcion": f"Liquidacion total pendiente de {num_o}", "Cantidad": 1.0, "Precio": pend_o}]
                     st.rerun()
 
-    st.divider()
     memoria_txt_val = ""
     memoria_img_b64_final = ""
     if tipo == "Presupuesto":
         st.divider()
         st.subheader("Memoria del presupuesto")
 
-        if "txt_memoria_pres" not in st.session_state:
+        if st.session_state.pop("limpiar_memoria", False):
+            st.session_state["txt_memoria_pres"] = ""
+        elif "txt_memoria_pres" not in st.session_state:
             st.session_state["txt_memoria_pres"] = edit_doc.get("memoria_txt", "") if edit_doc else ""
         elif edit_doc and st.session_state.get("edit_mem_loaded_id") != edit_doc["id"]:
             st.session_state["txt_memoria_pres"] = edit_doc.get("memoria_txt", "")
@@ -226,10 +227,10 @@ with tab1:
         if b_fmt1.button("**B**  Insertar Negrita", use_container_width=True):
             st.session_state["txt_memoria_pres"] += "\n**CABECERA EN NEGRITA**\n"
             st.rerun()
-        if b_fmt2.button("U̲  Insertar Subrayado", use_container_width=True):
+        if b_fmt2.button("U  Insertar Subrayado", use_container_width=True):
             st.session_state["txt_memoria_pres"] += " <u>Texto subrayado</u> "
             st.rerun()
-        if b_fmt3.button("**U̲**  Negrita + Subrayado", use_container_width=True):
+        if b_fmt3.button("**U**  Negrita + Subrayado", use_container_width=True):
             st.session_state["txt_memoria_pres"] += "\n**<u>CABECERA NEGRITA Y SUBRAYADA</u>**\n"
             st.rerun()
 
@@ -258,8 +259,6 @@ with tab1:
                 memoria_img_b64_final = ""
 
     st.divider()
-
-
     st.subheader("Anadir Conceptos")
     modo_c1, modo_c2 = st.columns(2)
     with modo_c1:
@@ -348,7 +347,6 @@ with tab1:
             cur.execute("ALTER TABLE documentos ADD COLUMN IF NOT EXISTS memoria_txt TEXT DEFAULT ''")
             cur.execute("ALTER TABLE documentos ADD COLUMN IF NOT EXISTS memoria_img TEXT DEFAULT ''")
             try:
-
                 mem_t_save = memoria_txt_val.strip() if tipo == "Presupuesto" else ""
                 mem_i_save = memoria_img_b64_final if tipo == "Presupuesto" else ""
 
@@ -365,7 +363,7 @@ with tab1:
                     conn.commit()
                     del st.session_state["edit_presupuesto"]
                     st.session_state.lineas_web = []
-                    st.session_state["txt_memoria_pres"] = ""
+                    st.session_state["limpiar_memoria"] = True
                     st.cache_data.clear()
                     pdf_bytes, pdf_name = obtener_pdf_cacheado(doc_id_op)
                     st.success(f"Presupuesto {edit_doc['numero']} actualizado correctamente.")
@@ -379,7 +377,7 @@ with tab1:
                         cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
                     conn.commit()
                     st.session_state.lineas_web = []
-                    st.session_state["txt_memoria_pres"] = ""
+                    st.session_state["limpiar_memoria"] = True
                     st.cache_data.clear()
                     pdf_bytes, pdf_name = obtener_pdf_cacheado(new_id)
                     st.success(f"Documento {numero} guardado correctamente.")
@@ -389,7 +387,6 @@ with tab1:
                 st.error(f"Error al guardar (puede que el numero ya exista): {e}")
             finally:
                 conn.close()
-
 
 # ================= TAB 2: HISTORIAL Y PDFS =================
 with tab2:
@@ -483,7 +480,6 @@ with tab2:
                     ]
                     st.toast(f"Presupuesto {doc_sel_row[2]} cargado en la pestana '1. Crear Documento'.")
                     st.rerun()
-
         with bh3:
             if doc_sel_row[1] == "Presupuesto":
                 if st.button("Convertir en Factura", use_container_width=True):
@@ -520,7 +516,6 @@ with tab2:
                     f"¿Seguro que deseas eliminar permanentemente el documento {doc_sel_row[2]} ({doc_sel_row[4]})?",
                     _del_doc
                 )
-
     else:
         st.info("No hay documentos que coincidan con el filtro.")
 
@@ -764,3 +759,4 @@ with tab5:
                 st.rerun()
             else:
                 st.warning("Marca primero la casilla de confirmacion.")
+
