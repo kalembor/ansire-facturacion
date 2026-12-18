@@ -209,6 +209,35 @@ with tab1:
                     st.rerun()
 
     st.divider()
+    memoria_txt_val = ""
+    memoria_img_b64_final = ""
+    if tipo == "Presupuesto":
+        st.divider()
+        st.subheader("Memoria del presupuesto")
+        st.caption("Explica con detalle los trabajos a realizar (sin precios). Para poner cabeceras o texto en negrita, rodéalo con dos asteriscos: **Ejemplo de cabecera**")
+        mem_def = edit_doc.get("memoria_txt", "") if edit_doc else ""
+        memoria_txt_val = st.text_area(
+            "Detalle tecnico / Memoria de trabajos (sin limite de palabras)",
+            value=mem_def,
+            height=220,
+            placeholder="**1. INSTALACION DE FONTANERIA**\nDesmontaje de tuberias existentes y colocacion de nueva red en multicapa...",
+            key="txt_memoria_pres"
+        )
+
+        img_previa = edit_doc.get("memoria_img", "") if edit_doc else ""
+        archivo_plano = st.file_uploader("Incluir imagen o plano (PNG / JPEG - opcional)", type=["png", "jpg", "jpeg"], key="img_memoria_pres")
+
+        if archivo_plano is not None:
+            memoria_img_b64_final = base64.b64encode(archivo_plano.getvalue()).decode("utf-8")
+            st.image(archivo_plano, caption="Vista previa de imagen/plano a incluir", width=350)
+        elif img_previa:
+            memoria_img_b64_final = img_previa
+            st.image(base64.b64decode(img_previa), caption="Imagen/plano guardado actualmente en este presupuesto", width=350)
+            if st.checkbox("Eliminar imagen/plano actual de este presupuesto"):
+                memoria_img_b64_final = ""
+
+    st.divider()
+
     st.subheader("Anadir Conceptos")
     modo_c1, modo_c2 = st.columns(2)
     with modo_c1:
@@ -295,11 +324,16 @@ with tab1:
             conn = get_conn()
             cur = conn.cursor()
             try:
+                mem_t_save = memoria_txt_val.strip() if tipo == "Presupuesto" else ""
+                mem_i_save = memoria_img_b64_final if tipo == "Presupuesto" else ""
+
                 if edit_doc:
                     doc_id_op = edit_doc["id"]
-                    cur.execute("""UPDATE documentos SET fecha=%s, cliente_id=%s, subtotal=%s, iva_pct=%s, iva_imp=%s, total=%s, notas=%s
+                    cur.execute("""UPDATE documentos SET fecha=%s, cliente_id=%s, subtotal=%s, iva_pct=%s, iva_imp=%s, total=%s, notas=%s,
+                                   memoria_txt=%s, memoria_img=%s
                                    WHERE id=%s""",
-                                (fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_id_op))
+                                (fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(),
+                                 mem_t_save, mem_i_save, doc_id_op))
                     cur.execute("DELETE FROM lineas WHERE doc_id=%s", (doc_id_op,))
                     for d, ca, pr, im in lineas_finales:
                         cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (doc_id_op, d, ca, pr, im))
@@ -311,9 +345,9 @@ with tab1:
                     st.success(f"Presupuesto {edit_doc['numero']} actualizado correctamente.")
                     st.download_button("DESCARGAR PDF ACTUALIZADO", data=pdf_bytes, file_name=pdf_name, mime="application/pdf", use_container_width=True)
                 else:
-                    cur.execute("""INSERT INTO documentos (tipo, numero, fecha, cliente_id, subtotal, iva_pct, iva_imp, total, notas, doc_origen_id)
-                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                                (tipo, numero.strip(), fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_origen_id))
+                    cur.execute("""INSERT INTO documentos (tipo, numero, fecha, cliente_id, subtotal, iva_pct, iva_imp, total, notas, doc_origen_id, memoria_txt, memoria_img)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                (tipo, numero.strip(), fecha.strip(), cli_map[sel_cli][0], sub, iva_pct, iva_imp, total, notas.strip(), doc_origen_id, mem_t_save, mem_i_save))
                     new_id = cur.fetchone()[0]
                     for d, ca, pr, im in lineas_finales:
                         cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
@@ -400,7 +434,7 @@ with tab2:
                 if st.button("Modificar Presupuesto", use_container_width=True):
                     conn = get_conn()
                     cur = conn.cursor()
-                    cur.execute("SELECT cliente_id, fecha, iva_pct, notas FROM documentos WHERE id=%s", (doc_sel_row[0],))
+                    cur.execute("SELECT cliente_id, fecha, iva_pct, notas, COALESCE(memoria_txt,''), COALESCE(memoria_img,'') FROM documentos WHERE id=%s", (doc_sel_row[0],))
                     d_info = cur.fetchone()
                     cur.execute("SELECT descripcion, cantidad, precio FROM lineas WHERE doc_id=%s ORDER BY id ASC", (doc_sel_row[0],))
                     l_info = cur.fetchall()
@@ -413,6 +447,8 @@ with tab2:
                         "fecha": d_info[1],
                         "iva_pct": d_info[2],
                         "notas": d_info[3] or "",
+                        "memoria_txt": d_info[4] or "",
+                        "memoria_img": d_info[5] or "",
                     }
                     st.session_state.lineas_web = [
                         {"Descripcion": l[0], "Cantidad": float(l[1]), "Precio": float(l[2])}
@@ -420,6 +456,7 @@ with tab2:
                     ]
                     st.toast(f"Presupuesto {doc_sel_row[2]} cargado en la pestana '1. Crear Documento'.")
                     st.rerun()
+
         with bh3:
             if doc_sel_row[1] == "Presupuesto":
                 if st.button("Convertir en Factura", use_container_width=True):

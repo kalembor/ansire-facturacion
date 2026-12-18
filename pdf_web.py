@@ -1,4 +1,6 @@
 import os
+import base64
+from io import BytesIO
 from fpdf import FPDF
 from db_cloud import get_conn
 
@@ -88,7 +90,8 @@ def generar_pdf_bytes(doc_id):
                         c.codigo, c.nombre, c.nif, c.direccion, c.telefono, c.email, d.doc_origen_id,
                         COALESCE(c.calle,''), COALESCE(c.numero_dir,''), COALESCE(c.escalera,''),
                         COALESCE(c.piso,''), COALESCE(c.puerta,''), COALESCE(c.cp,''),
-                        COALESCE(c.localidad,''), COALESCE(c.provincia,'')
+                        COALESCE(c.localidad,''), COALESCE(c.provincia,''),
+                        COALESCE(d.memoria_txt,''), COALESCE(d.memoria_img,'')
                  FROM documentos d JOIN clientes c ON d.cliente_id = c.id
                  WHERE d.id = %s""", (doc_id,))
     doc = c.fetchone()
@@ -165,6 +168,69 @@ def generar_pdf_bytes(doc_id):
 
     pdf.ln(5)
 
+    # --- BLOQUE MEMORIA DEL PRESUPUESTO ---
+    mem_txt = doc[23].strip()
+    mem_img_b64 = doc[24].strip()
+
+    if doc[0] == "Presupuesto" and (mem_txt or mem_img_b64):
+        if pdf.get_y() > 245:
+            pdf.add_page()
+        pdf.set_fill_color(240, 240, 240)
+        pdf.set_draw_color(180, 180, 180)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.cell(0, 7, " MEMORIA DEL PRESUPUESTO", border=1, ln=True, fill=True)
+        pdf.ln(2)
+
+        if mem_txt:
+            pdf.set_font("Helvetica", "", 10)
+            for parrafo in mem_txt.split("\n"):
+                p_limpio = limpiar_texto(parrafo)
+                if not p_limpio.strip():
+                    pdf.ln(3)
+                    continue
+                pdf.set_x(12)
+                pdf.multi_cell(186, 5.5, p_limpio, markdown=True)
+            pdf.ln(3)
+
+        if mem_img_b64:
+            try:
+                img_bytes = base64.b64decode(mem_img_b64)
+                img_stream = BytesIO(img_bytes)
+                if pdf.get_y() > 190:
+                    pdf.add_page()
+                pdf.image(img_stream, x=20, w=170)
+                pdf.ln(4)
+            except Exception:
+                pass
+
+        # Linea separadora inferior del bloque de memoria
+        pdf.set_draw_color(180, 180, 180)
+        pdf.line(10, pdf.get_y(), 200, pdf.get_y())
+        pdf.ln(6)
+
+    # Calcular altura total del cuadro Descripcion/Concepto + Totales para evitar dividirlo
+    pdf.set_font("Helvetica", "", 10)
+    filas_preparadas = []
+    alto_tabla_total = 8  # Cabecera de la tabla
+
+    for desc, cant, precio, imp in lineas:
+        texto_desc = limpiar_texto(desc)
+        lineas_txt = pdf.multi_cell(98, 6, texto_desc, split_only=True)
+        alto_fila = max(8, len(lineas_txt) * 6 + 2)
+        filas_preparadas.append((texto_desc, cant, precio, imp, alto_fila))
+        alto_tabla_total += alto_fila
+
+    alto_bloque_totales = 28
+    alto_necesario = alto_tabla_total + alto_bloque_totales
+    espacio_disponible = 270 - pdf.get_y()
+    altura_pagina_util = 225  # Espacio util en una hoja nueva completa
+
+    # Si no cabe en el espacio restante actual, pero si cabe entero en una hoja nueva -> saltar de hoja
+    if alto_necesario > espacio_disponible and alto_necesario <= altura_pagina_util:
+        pdf.add_page()
+    elif alto_tabla_total > espacio_disponible and alto_tabla_total <= altura_pagina_util:
+        pdf.add_page()
+
     def dibujar_cabecera_tabla():
         pdf.set_fill_color(50, 70, 100)
         pdf.set_text_color(255, 255, 255)
@@ -178,12 +244,8 @@ def generar_pdf_bytes(doc_id):
 
     dibujar_cabecera_tabla()
 
-    for desc, cant, precio, imp in lineas:
-        texto_desc = limpiar_texto(desc)
-        lineas_txt = pdf.multi_cell(98, 6, texto_desc, split_only=True)
-        alto_fila = max(8, len(lineas_txt) * 6 + 2)
-
-        if pdf.get_y() + alto_fila > 265:
+    for texto_desc, cant, precio, imp, alto_fila in filas_preparadas:
+        if pdf.get_y() + alto_fila > 268:
             pdf.add_page()
             dibujar_cabecera_tabla()
 
