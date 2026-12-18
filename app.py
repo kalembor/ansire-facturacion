@@ -345,7 +345,10 @@ with tab1:
         else:
             conn = get_conn()
             cur = conn.cursor()
+            cur.execute("ALTER TABLE documentos ADD COLUMN IF NOT EXISTS memoria_txt TEXT DEFAULT ''")
+            cur.execute("ALTER TABLE documentos ADD COLUMN IF NOT EXISTS memoria_img TEXT DEFAULT ''")
             try:
+
                 mem_t_save = memoria_txt_val.strip() if tipo == "Presupuesto" else ""
                 mem_i_save = memoria_img_b64_final if tipo == "Presupuesto" else ""
 
