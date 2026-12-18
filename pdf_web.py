@@ -189,7 +189,10 @@ def generar_pdf_bytes(doc_id):
                     pdf.ln(3)
                     continue
                 pdf.set_x(12)
-                pdf.multi_cell(186, 5.5, p_limpio, markdown=True)
+                # Convertir **texto** en <b>texto</b> para combinarlo con <u>texto</u> en write_html
+                import re
+                p_html = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", p_limpio)
+                pdf.write_html(f"<p>{p_html}</p>")
             pdf.ln(3)
 
         if mem_img_b64:
@@ -203,7 +206,6 @@ def generar_pdf_bytes(doc_id):
             except Exception:
                 pass
 
-        # Linea separadora inferior del bloque de memoria
         pdf.set_draw_color(180, 180, 180)
         pdf.line(10, pdf.get_y(), 200, pdf.get_y())
         pdf.ln(6)

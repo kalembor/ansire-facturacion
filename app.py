@@ -148,6 +148,7 @@ with tab1:
         if st.button("Cancelar edicion y volver a documento nuevo"):
             del st.session_state["edit_presupuesto"]
             st.session_state.lineas_web = []
+            st.session_state["txt_memoria_pres"] = ""
             st.rerun()
 
     tipos_lista = ["Factura", "Presupuesto", "Recibo Parcial", "Recibo Total"]
@@ -214,15 +215,35 @@ with tab1:
     if tipo == "Presupuesto":
         st.divider()
         st.subheader("Memoria del presupuesto")
-        st.caption("Explica con detalle los trabajos a realizar (sin precios). Para poner cabeceras o texto en negrita, rodéalo con dos asteriscos: **Ejemplo de cabecera**")
-        mem_def = edit_doc.get("memoria_txt", "") if edit_doc else ""
+
+        if "txt_memoria_pres" not in st.session_state:
+            st.session_state["txt_memoria_pres"] = edit_doc.get("memoria_txt", "") if edit_doc else ""
+        elif edit_doc and st.session_state.get("edit_mem_loaded_id") != edit_doc["id"]:
+            st.session_state["txt_memoria_pres"] = edit_doc.get("memoria_txt", "")
+            st.session_state["edit_mem_loaded_id"] = edit_doc["id"]
+
+        b_fmt1, b_fmt2, b_fmt3 = st.columns(3)
+        if b_fmt1.button("**B**  Insertar Negrita", use_container_width=True):
+            st.session_state["txt_memoria_pres"] += "\n**CABECERA EN NEGRITA**\n"
+            st.rerun()
+        if b_fmt2.button("U̲  Insertar Subrayado", use_container_width=True):
+            st.session_state["txt_memoria_pres"] += " <u>Texto subrayado</u> "
+            st.rerun()
+        if b_fmt3.button("**U̲**  Negrita + Subrayado", use_container_width=True):
+            st.session_state["txt_memoria_pres"] += "\n**<u>CABECERA NEGRITA Y SUBRAYADA</u>**\n"
+            st.rerun()
+
+        st.caption("Usa los botones de arriba o escribe **texto** para negrita y <u>texto</u> para subrayado.")
         memoria_txt_val = st.text_area(
             "Detalle tecnico / Memoria de trabajos (sin limite de palabras)",
-            value=mem_def,
             height=220,
-            placeholder="**1. INSTALACION DE FONTANERIA**\nDesmontaje de tuberias existentes y colocacion de nueva red en multicapa...",
             key="txt_memoria_pres"
         )
+
+        if memoria_txt_val.strip():
+            with st.expander("Vista previa del formato de la memoria", expanded=True):
+                preview_md = memoria_txt_val.replace("\n", "  \n")
+                st.markdown(preview_md, unsafe_allow_html=True)
 
         img_previa = edit_doc.get("memoria_img", "") if edit_doc else ""
         archivo_plano = st.file_uploader("Incluir imagen o plano (PNG / JPEG - opcional)", type=["png", "jpg", "jpeg"], key="img_memoria_pres")
@@ -237,6 +258,7 @@ with tab1:
                 memoria_img_b64_final = ""
 
     st.divider()
+
 
     st.subheader("Anadir Conceptos")
     modo_c1, modo_c2 = st.columns(2)
@@ -340,6 +362,7 @@ with tab1:
                     conn.commit()
                     del st.session_state["edit_presupuesto"]
                     st.session_state.lineas_web = []
+                    st.session_state["txt_memoria_pres"] = ""
                     st.cache_data.clear()
                     pdf_bytes, pdf_name = obtener_pdf_cacheado(doc_id_op)
                     st.success(f"Presupuesto {edit_doc['numero']} actualizado correctamente.")
@@ -353,6 +376,7 @@ with tab1:
                         cur.execute("INSERT INTO lineas (doc_id, descripcion, cantidad, precio, importe) VALUES (%s, %s, %s, %s, %s)", (new_id, d, ca, pr, im))
                     conn.commit()
                     st.session_state.lineas_web = []
+                    st.session_state["txt_memoria_pres"] = ""
                     st.cache_data.clear()
                     pdf_bytes, pdf_name = obtener_pdf_cacheado(new_id)
                     st.success(f"Documento {numero} guardado correctamente.")
